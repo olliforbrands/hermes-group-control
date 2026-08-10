@@ -160,8 +160,12 @@ def load_config() -> GroupControlConfig:
             or os.getenv("OPENAI_BASE_URL", "")
         ).strip().rstrip("/"),
         llm_api_key=str(
-            llm.get("api_key") or os.getenv("GROUP_CONTROL_LLM_API_KEY", "")
+            llm.get("api_key")
+            or os.getenv("GROUP_CONTROL_LLM_API_KEY", "")
             or os.getenv("OPENAI_API_KEY", "")
+            # Reuse the key Hermes already holds rather than copying the
+            # secret into a second place.
+            or os.getenv("DEEPSEEK_API_KEY", "")
         ).strip(),
         llm_model=str(
             llm.get("model") or os.getenv("GROUP_CONTROL_LLM_MODEL", "") or "gpt-4o-mini"
