@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import shutil
 import sys
@@ -69,6 +70,8 @@ def _group_event(
     text: str = "hello",
     message_id: str = "msg-1",
     raw_message: dict | None = None,
+    chat_id: str = GROUP_JID,
+    chat_type: str = "group",
 ) -> MessageEvent:
     return MessageEvent(
         text=text,
@@ -78,19 +81,18 @@ def _group_event(
         source=SessionSource(
             platform=Platform.WHATSAPP,
             user_id="6281234567890@s.whatsapp.net",
-            chat_id=GROUP_JID,
+            chat_id=chat_id,
             user_name="alice",
-            chat_name="Test Group",
-            chat_type="group",
+            chat_name="Test Chat",
+            chat_type=chat_type,
         ),
     )
 
 
 def _reset_ingest_singleton():
-    import group_control.ingest as ingest_mod
+    import group_control.state as state_mod
 
-    ingest_mod._storage = None
-    ingest_mod._config = None
+    state_mod.reset_state()
 
 
 @pytest.fixture(autouse=True)
@@ -104,7 +106,7 @@ def _ensure_plugin_on_path():
 
 
 class TestPolicy:
-    def test_observe_always_skips(self):
+    def test_observe_never_replies(self):
         policy = importlib.import_module("group_control.policy")
         event = _group_event(
             raw_message={
@@ -112,19 +114,14 @@ class TestPolicy:
                 "mentionedIds": [BOT_JID],
             }
         )
-        result = policy.dispatch_action("observe", event)
-        assert result == {"action": "skip", "reason": "group-control-observe"}
+        assert policy.should_reply("observe", event) is False
 
-    def test_mention_not_tagged_skips(self):
+    def test_mention_not_tagged_stays_quiet(self):
         policy = importlib.import_module("group_control.policy")
         event = _group_event(raw_message={"botIds": [BOT_JID], "mentionedIds": []})
-        result = policy.dispatch_action("mention", event)
-        assert result == {
-            "action": "skip",
-            "reason": "group-control-mention-not-tagged",
-        }
+        assert policy.should_reply("mention", event) is False
 
-    def test_mention_tagged_allows(self):
+    def test_mention_tagged_replies(self):
         policy = importlib.import_module("group_control.policy")
         event = _group_event(
             raw_message={
@@ -132,7 +129,7 @@ class TestPolicy:
                 "mentionedIds": [BOT_JID],
             }
         )
-        assert policy.dispatch_action("mention", event) is None
+        assert policy.should_reply("mention", event) is True
 
 
 class TestMention:
@@ -147,27 +144,29 @@ class TestStorageAndIngest:
         _reset_ingest_singleton()
         ingest = importlib.import_module("group_control.ingest")
         event = _group_event(message_id="dup-1")
-        mode1, ok1 = ingest.ingest_message(event)
-        mode2, ok2 = ingest.ingest_message(event)
+        mode1, type1, ok1 = ingest.ingest_message(event)
+        mode2, type2, ok2 = ingest.ingest_message(event)
         assert ok1 and ok2
         assert mode1 == mode2 == "observe"
+        assert type1 == type2 == "group"
 
-        _, store = ingest._get_storage()
+        state = importlib.import_module("group_control.state")
+        _, store = state.get_state()
         count = store._conn.execute(
             "SELECT COUNT(*) FROM messages WHERE message_id = ?",
             ("dup-1",),
         ).fetchone()[0]
         assert count == 1
 
-    def test_set_group_mode(self, hermes_home):
+    def test_set_chat_mode(self, hermes_home):
         _reset_ingest_singleton()
         storage_mod = importlib.import_module("group_control.storage")
         cfg_mod = importlib.import_module("group_control.config")
         cfg = cfg_mod.load_config()
         store = storage_mod.Storage(cfg.db_path)
         now = "2026-06-02T00:00:00+00:00"
-        store.upsert_group(GROUP_JID, "G", "observe", now)
-        assert store.set_group_mode(GROUP_JID, "mention", now)
+        store.upsert_chat(GROUP_JID, "G", "group", "observe", now)
+        assert store.set_chat_mode(GROUP_JID, "mention", now)
         row = store._conn.execute(
             "SELECT mode FROM groups WHERE jid = ?",
             (GROUP_JID,),
@@ -219,7 +218,7 @@ class TestGcCommand:
         cfg = cfg_mod.load_config()
         store = storage_mod.Storage(cfg.db_path)
         now = "2026-06-02T12:00:00+00:00"
-        store.upsert_group(GROUP_JID, "G", "observe", now)
+        store.upsert_chat(GROUP_JID, "G", "group", "observe", now)
 
         reply = commands.handle_gc_command_for_source(
             "mode mention",
@@ -228,7 +227,7 @@ class TestGcCommand:
             platform="whatsapp",
         )
         assert "mention" in reply.lower()
-        assert store.get_group_mode(GROUP_JID) == "mention"
+        assert store.get_chat_mode(GROUP_JID) == "mention"
 
     def test_idempotent_observe(self, hermes_home):
         _reset_ingest_singleton()
@@ -238,7 +237,7 @@ class TestGcCommand:
         cfg = cfg_mod.load_config()
         store = storage_mod.Storage(cfg.db_path)
         now = "2026-06-02T12:00:00+00:00"
-        store.upsert_group(GROUP_JID, "G", "observe", now)
+        store.upsert_chat(GROUP_JID, "G", "group", "observe", now)
 
         reply = commands.handle_gc_command_for_source(
             "mode observe",
@@ -247,9 +246,9 @@ class TestGcCommand:
             platform="whatsapp",
         )
         assert "Already" in reply
-        assert store.get_group_mode(GROUP_JID) == "observe"
+        assert store.get_chat_mode(GROUP_JID) == "observe"
 
-    def test_non_admin_rejected(self, hermes_home):
+    def test_non_admin_ignored(self, hermes_home):
         commands = importlib.import_module("group_control.commands")
         reply = commands.handle_gc_command_for_source(
             "mode mention",
@@ -257,7 +256,26 @@ class TestGcCommand:
             chat_id=GROUP_JID,
             platform="whatsapp",
         )
-        assert "Not authorized" in reply
+        assert reply is None
+
+    def test_empty_admin_list_ignores_everyone(self, hermes_home, monkeypatch):
+        commands = importlib.import_module("group_control.commands")
+        cfg_mod = importlib.import_module("group_control.config")
+        base = cfg_mod.load_config()
+        monkeypatch.setattr(
+            commands,
+            "load_config",
+            lambda: dataclasses.replace(base, admins=set()),
+        )
+        assert (
+            commands.handle_gc_command_for_source(
+                "mode mention",
+                user_id="15551234567@s.whatsapp.net",
+                chat_id=GROUP_JID,
+                platform="whatsapp",
+            )
+            is None
+        )
 
     def test_lid_admin_resolves_via_session_mapping(self, tmp_path):
         commands = importlib.import_module("group_control.commands")
@@ -274,15 +292,23 @@ class TestGcCommand:
             assert commands.is_admin("187385665040456@lid", {"918870764795"})
             assert not commands.is_admin("187385665040456@lid", {"9999999999"})
 
-    def test_dm_rejected(self, hermes_home):
+    def test_dm_accepted(self, hermes_home):
+        _reset_ingest_singleton()
         commands = importlib.import_module("group_control.commands")
+        storage_mod = importlib.import_module("group_control.storage")
+        cfg_mod = importlib.import_module("group_control.config")
+        store = storage_mod.Storage(cfg_mod.load_config().db_path)
+        dm_jid = "919999900000@s.whatsapp.net"
+        store.upsert_chat(dm_jid, "Customer", "dm", "support", "2026-06-02T12:00:00+00:00")
+
         reply = commands.handle_gc_command_for_source(
-            "mode mention",
+            "mode observe",
             user_id="15551234567@s.whatsapp.net",
-            chat_id="15551234567@s.whatsapp.net",
+            chat_id=dm_jid,
             platform="whatsapp",
         )
-        assert "group chat" in reply.lower()
+        assert "observe" in reply.lower()
+        assert store.get_chat_mode(dm_jid) == "observe"
 
 
 class TestGcHook:
@@ -295,7 +321,7 @@ class TestGcHook:
         cfg = cfg_mod.load_config()
         store = storage_mod.Storage(cfg.db_path)
         now = "2026-06-02T12:00:00+00:00"
-        store.upsert_group(GROUP_JID, "G", "observe", now)
+        store.upsert_chat(GROUP_JID, "G", "group", "observe", now)
 
         event = _group_event(
             text="/gc mode mention",
@@ -305,16 +331,16 @@ class TestGcHook:
         gateway = type("GW", (), {"adapters": {Platform.WHATSAPP: object()}})()
 
         with patch.object(hook, "schedule_reply") as mock_send:
-            with patch.object(hook, "ingest_message", return_value=("observe", True)):
+            with patch.object(hook, "ingest_message", return_value=("observe", "group", True)):
                 result = hook.on_pre_gateway_dispatch(event, gateway=gateway)
 
         assert result == {"action": "skip", "reason": "group-control-gc-command"}
         mock_send.assert_called_once()
-        assert store.get_group_mode(GROUP_JID) == "mention"
+        assert store.get_chat_mode(GROUP_JID) == "mention"
         reply_text = mock_send.call_args[0][2]
         assert "mention" in reply_text.lower()
 
-    def test_gc_non_admin_still_skips(self, hermes_home):
+    def test_gc_from_non_admin_is_treated_as_a_normal_message(self, hermes_home):
         hook = importlib.import_module("group_control.hook")
         event = _group_event(
             text="/gc mode mention",
@@ -323,11 +349,11 @@ class TestGcHook:
         event.source.user_id = "9999999999@s.whatsapp.net"
 
         with patch.object(hook, "schedule_reply") as mock_send:
-            with patch.object(hook, "ingest_message", return_value=("observe", True)):
+            with patch.object(hook, "ingest_message", return_value=("observe", "group", True)):
                 result = hook.on_pre_gateway_dispatch(event, gateway=object())
 
-        assert result["reason"] == "group-control-gc-command"
-        assert "Not authorized" in mock_send.call_args[0][2]
+        assert result == {"action": "skip", "reason": "group-control-observe"}
+        mock_send.assert_not_called()
 
 
 class TestHook:
@@ -336,7 +362,7 @@ class TestHook:
         hook = importlib.import_module("group_control.hook")
         event = _group_event(message_id="hook-1")
         with patch.object(hook, "schedule_reply"):
-            with patch.object(hook, "ingest_message", return_value=("observe", True)):
+            with patch.object(hook, "ingest_message", return_value=("observe", "group", True)):
                 result = hook.on_pre_gateway_dispatch(event)
         assert result == {"action": "skip", "reason": "group-control-observe"}
 
@@ -347,19 +373,56 @@ class TestHook:
             message_id="hook-2",
             raw_message={"botIds": [BOT_JID], "mentionedIds": [BOT_JID]},
         )
-        with patch.object(hook, "ingest_message", return_value=("mention", False)):
-            result = hook.on_pre_gateway_dispatch(event)
-        assert result == {"action": "skip", "reason": "group-control-ingest-failed"}
+        with patch.object(hook, "schedule_ai_reply") as mock_ai:
+            with patch.object(
+                hook, "ingest_message", return_value=("mention", "group", False)
+            ):
+                result = hook.on_pre_gateway_dispatch(event)
+        assert result == {"action": "skip", "reason": "group-control-mention"}
+        mock_ai.assert_not_called()
 
-    def test_non_group_returns_none(self):
+    def test_dm_is_intercepted_not_passed_to_hermes(self, hermes_home):
+        _reset_ingest_singleton()
+        hook = importlib.import_module("group_control.hook")
+        event = _group_event(
+            message_id="dm-1",
+            chat_id="919999911111@s.whatsapp.net",
+            chat_type="dm",
+        )
+        with patch.object(hook, "schedule_ai_reply"):
+            with patch.object(
+                hook, "ingest_message", return_value=("observe", "dm", True)
+            ):
+                result = hook.on_pre_gateway_dispatch(event)
+        assert result == {"action": "skip", "reason": "group-control-observe"}
+
+    def test_support_mode_generates_a_reply(self, hermes_home):
+        _reset_ingest_singleton()
+        hook = importlib.import_module("group_control.hook")
+        event = _group_event(
+            text="how much is the hoodie?",
+            message_id="dm-2",
+            chat_id="919999922222@s.whatsapp.net",
+            chat_type="dm",
+        )
+        gateway = type("GW", (), {"adapters": {Platform.WHATSAPP: object()}})()
+        with patch.object(hook, "schedule_ai_reply") as mock_ai:
+            with patch.object(
+                hook, "ingest_message", return_value=("support", "dm", True)
+            ):
+                result = hook.on_pre_gateway_dispatch(event, gateway=gateway)
+        assert result == {"action": "skip", "reason": "group-control-support"}
+        mock_ai.assert_called_once()
+
+    def test_other_platforms_pass_through_to_hermes(self):
         hook = importlib.import_module("group_control.hook")
         event = MessageEvent(
-            text="dm",
-            message_id="dm-1",
+            text="hi",
+            message_id="tg-1",
             source=SessionSource(
-                platform=Platform.WHATSAPP,
-                user_id=BOT_JID,
-                chat_id=BOT_JID,
+                platform=Platform.TELEGRAM,
+                user_id="123",
+                chat_id="123",
                 chat_type="dm",
             ),
         )

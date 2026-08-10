@@ -1,23 +1,22 @@
-"""Dispatch policy: skip vs allow Hermes agent."""
+"""Per-chat mode decides whether the plugin answers.
+
+The Hermes agent is never dispatched either way — the hook always skips — so
+these modes only choose between staying silent and generating a reply here.
+"""
 
 from __future__ import annotations
-
-from typing import Any, Dict, Optional
 
 from .mention import is_bot_mentioned
 
 MODE_OBSERVE = "observe"
 MODE_MENTION = "mention"
+MODE_SUPPORT = "support"
 
 
-def dispatch_action(group_mode: str, event) -> Optional[Dict[str, Any]]:
-    mode = (group_mode or MODE_OBSERVE).strip().lower()
-    if mode == MODE_OBSERVE:
-        return {"action": "skip", "reason": "group-control-observe"}
-
+def should_reply(mode: str, event) -> bool:
+    mode = (mode or MODE_OBSERVE).strip().lower()
+    if mode == MODE_SUPPORT:
+        return True
     if mode == MODE_MENTION:
-        if is_bot_mentioned(event):
-            return None
-        return {"action": "skip", "reason": "group-control-mention-not-tagged"}
-
-    return {"action": "skip", "reason": "group-control-unknown-mode"}
+        return is_bot_mentioned(event)
+    return False

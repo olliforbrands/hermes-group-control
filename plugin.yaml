@@ -1,5 +1,5 @@
 name: group-control
-version: 0.1.3
-description: WhatsApp group archive (observe/mention gate) — bare minimum
+version: 0.2.0
+description: Isolated per-chat WhatsApp assistant (archive + support/mention/observe)
 hooks:
   - pre_gateway_dispatch
