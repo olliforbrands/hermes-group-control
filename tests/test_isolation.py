@@ -24,7 +24,7 @@ from group_control.commands import (  # noqa: E402
     is_admin,
     match_chats,
 )
-from group_control.preflight import check_config, check_context  # noqa: E402
+from group_control.preflight import _has_field, check_config, check_context  # noqa: E402
 from group_control.redact import redact, redact_facts  # noqa: E402
 from group_control.config import GroupControlConfig  # noqa: E402
 from group_control.storage import ChatStore, Storage  # noqa: E402
@@ -439,6 +439,32 @@ class TestPreflight:
                 pass
 
         assert check_context(Ctx()) == []
+
+    def test_dataclass_fields_are_not_reported_missing(self):
+        """Regression: hasattr() is False for a dataclass field with no default.
+
+        The first version of check_api used hasattr and declared every required
+        field on MessageEvent/SessionSource missing, which would have refused
+        to load a working plugin.
+        """
+        import dataclasses
+
+        @dataclasses.dataclass
+        class Fake:
+            text: str
+            source: object
+
+        assert hasattr(Fake, "text") is False
+        assert _has_field(Fake, "text") is True
+        assert _has_field(Fake, "source") is True
+        assert _has_field(Fake, "nonexistent") is False
+
+    def test_plain_class_attributes_still_detected(self):
+        class Plain:
+            TEXT = "text"
+
+        assert _has_field(Plain, "TEXT") is True
+        assert _has_field(Plain, "VIDEO") is False
 
     def test_empty_admin_list_warns(self, tmp_path):
         cfg = dataclasses.replace(_config(tmp_path), admins=set())

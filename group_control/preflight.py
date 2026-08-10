@@ -25,6 +25,24 @@ _EVENT_ATTRS = ("source", "text", "message_id", "get_command", "get_command_args
 _SOURCE_ATTRS = ("platform", "chat_id", "user_id", "chat_name", "chat_type")
 
 
+def _has_field(cls, name: str) -> bool:
+    """Does `cls` really carry this field?
+
+    `hasattr` is not enough: MessageEvent and SessionSource are dataclasses,
+    and a field with no default is not a class attribute. Checking hasattr
+    alone reports every required field as missing, which would refuse to load
+    a perfectly good plugin.
+    """
+    if hasattr(cls, name):
+        return True
+    if name in getattr(cls, "__dataclass_fields__", {}):
+        return True
+    return any(
+        name in getattr(base, "__annotations__", {})
+        for base in getattr(cls, "__mro__", ())
+    )
+
+
 def check_api() -> List[str]:
     """Fatal problems: the Hermes surface we build on has moved."""
     problems: List[str] = []
@@ -40,10 +58,10 @@ def check_api() -> List[str]:
     try:
         from gateway.platforms.base import MessageEvent, MessageType
 
-        missing = [a for a in _EVENT_ATTRS if not hasattr(MessageEvent, a)]
+        missing = [a for a in _EVENT_ATTRS if not _has_field(MessageEvent, a)]
         if missing:
             problems.append(f"MessageEvent is missing {', '.join(missing)}")
-        if not hasattr(MessageType, "TEXT"):
+        if not _has_field(MessageType, "TEXT"):
             problems.append("MessageType has no TEXT member")
     except Exception as exc:
         problems.append(f"cannot import gateway.platforms.base ({exc})")
@@ -51,7 +69,7 @@ def check_api() -> List[str]:
     try:
         from gateway.session import SessionSource
 
-        missing = [a for a in _SOURCE_ATTRS if not hasattr(SessionSource, a)]
+        missing = [a for a in _SOURCE_ATTRS if not _has_field(SessionSource, a)]
         if missing:
             problems.append(f"SessionSource is missing {', '.join(missing)}")
     except Exception as exc:
