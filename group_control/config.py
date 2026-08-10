@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Set
 
+from .storage import MODES
+
 _DEFAULT_HOME = Path.home() / ".hermes" / "group-control"
 
 
@@ -14,9 +16,24 @@ _DEFAULT_HOME = Path.home() / ".hermes" / "group-control"
 class GroupControlConfig:
     db_path: Path
     media_dir: Path
+    knowledge_dir: Path
     media_max_mb: int
-    default_mode: str
+    default_mode_group: str
+    default_mode_dm: str
     admins: Set[str]
+    history_limit: int
+    summary_batch: int
+    context_budget_tokens: int
+    reply_delay_s: float
+    reply_max_wait_s: float
+    max_replies_per_chat: int
+    max_replies_overall: int
+    llm_base_url: str
+    llm_api_key: str
+    llm_model: str
+
+    def default_mode(self, chat_type: str) -> str:
+        return self.default_mode_dm if chat_type == "dm" else self.default_mode_group
 
 
 def _expand_path(raw: str, default: Path) -> Path:
@@ -35,6 +52,11 @@ def _parse_admins(raw) -> Set[str]:
     if env_extra:
         parts.extend(p.strip() for p in env_extra.replace(",", " ").split() if p.strip())
     return set(parts)
+
+
+def _mode(raw, fallback: str) -> str:
+    value = str(raw or "").strip().lower()
+    return value if value in MODES else fallback
 
 
 def load_config() -> GroupControlConfig:
@@ -61,18 +83,87 @@ def load_config() -> GroupControlConfig:
         str(section.get("media_dir") or os.getenv("GROUP_CONTROL_MEDIA_DIR", "")),
         _DEFAULT_HOME / "media",
     )
+    knowledge_dir = _expand_path(
+        str(section.get("knowledge_dir") or os.getenv("GROUP_CONTROL_KNOWLEDGE_DIR", "")),
+        _DEFAULT_HOME / "business",
+    )
 
-    media_max_mb = int(section.get("media_max_mb") or os.getenv("GROUP_CONTROL_MEDIA_MAX_MB", "50") or 50)
-    default_mode = str(
-        section.get("default_mode") or os.getenv("GROUP_CONTROL_DEFAULT_MODE", "observe")
-    ).strip().lower()
-    if default_mode not in {"observe", "mention"}:
-        default_mode = "observe"
+    media_max_mb = int(
+        section.get("media_max_mb") or os.getenv("GROUP_CONTROL_MEDIA_MAX_MB", "50") or 50
+    )
+    # 12 turns covers a normal WhatsApp exchange; the profile line carries what
+    # matters from before that. Raise it only if replies start losing the thread.
+    history_limit = int(
+        section.get("history_limit") or os.getenv("GROUP_CONTROL_HISTORY_LIMIT", "20") or 20
+    )
+    # Older messages fold into the summary once this many pile up beyond the
+    # verbatim window — one summarisation call per batch, not per message.
+    summary_batch = int(
+        section.get("summary_batch") or os.getenv("GROUP_CONTROL_SUMMARY_BATCH", "20") or 20
+    )
+    # Hard ceiling on the assembled prompt. Leaves room under a 128k model
+    # window for the reply itself.
+    context_budget_tokens = int(
+        section.get("context_budget_tokens")
+        or os.getenv("GROUP_CONTROL_CONTEXT_BUDGET", "90000")
+        or 90000
+    )
+
+    # Wait for a quiet gap before answering, so a burst of short messages gets
+    # one reply instead of three. Also reads as less robotic.
+    reply_delay_s = float(
+        section.get("reply_delay_s") or os.getenv("GROUP_CONTROL_REPLY_DELAY", "4") or 4
+    )
+    # Never hold a reply longer than this, however fast they keep typing.
+    reply_max_wait_s = float(
+        section.get("reply_max_wait_s")
+        or os.getenv("GROUP_CONTROL_REPLY_MAX_WAIT", "15")
+        or 15
+    )
+    max_replies_per_chat = int(
+        section.get("max_replies_per_chat")
+        or os.getenv("GROUP_CONTROL_MAX_REPLIES_PER_CHAT", "6")
+        or 6
+    )
+    max_replies_overall = int(
+        section.get("max_replies_overall")
+        or os.getenv("GROUP_CONTROL_MAX_REPLIES_OVERALL", "20")
+        or 20
+    )
+
+    # Groups stay silent unless switched on; DMs answer out of the box.
+    legacy = section.get("default_mode")
+    default_mode_group = _mode(section.get("default_mode_group") or legacy, "observe")
+    default_mode_dm = _mode(section.get("default_mode_dm"), "support")
+
+    llm = section.get("llm")
+    if not isinstance(llm, dict):
+        llm = {}
 
     return GroupControlConfig(
         db_path=db_path,
         media_dir=media_dir,
+        knowledge_dir=knowledge_dir,
         media_max_mb=max(1, media_max_mb),
-        default_mode=default_mode,
+        default_mode_group=default_mode_group,
+        default_mode_dm=default_mode_dm,
         admins=_parse_admins(section.get("admins")),
+        history_limit=max(1, history_limit),
+        summary_batch=max(1, summary_batch),
+        context_budget_tokens=max(1000, context_budget_tokens),
+        reply_delay_s=max(0.0, reply_delay_s),
+        reply_max_wait_s=max(reply_delay_s, reply_max_wait_s),
+        max_replies_per_chat=max(1, max_replies_per_chat),
+        max_replies_overall=max(1, max_replies_overall),
+        llm_base_url=str(
+            llm.get("base_url") or os.getenv("GROUP_CONTROL_LLM_BASE_URL", "")
+            or os.getenv("OPENAI_BASE_URL", "")
+        ).strip().rstrip("/"),
+        llm_api_key=str(
+            llm.get("api_key") or os.getenv("GROUP_CONTROL_LLM_API_KEY", "")
+            or os.getenv("OPENAI_API_KEY", "")
+        ).strip(),
+        llm_model=str(
+            llm.get("model") or os.getenv("GROUP_CONTROL_LLM_MODEL", "") or "gpt-4o-mini"
+        ).strip(),
     )

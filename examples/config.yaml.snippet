@@ -7,10 +7,36 @@ plugins:
 group_control:
   db_path: ~/.hermes/group-control/data.db
   media_dir: ~/.hermes/group-control/media
+  knowledge_dir: ~/.hermes/group-control/business   # your .md files live here
   media_max_mb: 50
-  default_mode: observe
+
+  # Private chats answer out of the box; groups stay silent until switched on.
+  default_mode_dm: support
+  default_mode_group: observe
+
+  history_limit: 20        # recent messages sent verbatim
+  summary_batch: 20        # memory refresh runs once this many new messages
+                           # pile up (one background call, after the reply)
+  context_budget_tokens: 90000   # hard ceiling on the assembled prompt
+
+  # Wait this long for the customer to stop typing, then answer the whole
+  # burst once. Also makes the bot read less robotically.
+  reply_delay_s: 4
+  reply_max_wait_s: 15       # answer anyway if they never stop typing
+
+  # Very basic outbound throttle — extend on top of this.
+  max_replies_per_chat: 6        # per minute, per chat
+  max_replies_overall: 20        # per minute, all chats
+
+  # ONLY these numbers can run /gc, in groups and DMs alike.
+  # Leave the list empty and nobody can change any mode.
   admins:
-    - "15551234567"   # replace with your WhatsApp number (country code, no +)
+    - "15551234567"        # your WhatsApp number (country code, no +)
+
+  llm:
+    base_url: http://127.0.0.1:8000/v1   # any OpenAI-compatible endpoint
+    api_key: sk-...
+    model: deepseek-v4-flash
 
 gateway:
   platforms:

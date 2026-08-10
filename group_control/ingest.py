@@ -1,34 +1,22 @@
-"""Ingest WhatsApp group messages into the archive."""
+"""Ingest WhatsApp messages (groups and DMs) into the archive."""
 
 from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Tuple
+from typing import Tuple
 
 from gateway.config import Platform
 from gateway.platforms.base import MessageEvent, MessageType
 
-from .config import GroupControlConfig, load_config
 from .media import copy_media_files
-from .storage import Storage
+from .state import get_state
 
 logger = logging.getLogger(__name__)
 
-_storage: Optional[Storage] = None
-_config: Optional[GroupControlConfig] = None
 
-
-def _get_storage() -> Tuple[GroupControlConfig, Storage]:
-    global _storage, _config
-    if _config is None:
-        _config = load_config()
-    if _storage is None:
-        _storage = Storage(_config.db_path)
-    return _config, _storage
-
-
-def is_whatsapp_group_message(event) -> bool:
+def is_whatsapp_message(event) -> bool:
+    """True for any real inbound WhatsApp message — group or DM."""
     if getattr(event, "internal", False):
         return False
     source = getattr(event, "source", None)
@@ -38,28 +26,54 @@ def is_whatsapp_group_message(event) -> bool:
     plat_val = getattr(platform, "value", platform)
     if str(plat_val) != Platform.WHATSAPP.value:
         return False
-    return getattr(source, "chat_type", "") == "group"
+    return bool(getattr(source, "chat_id", ""))
 
 
-def ingest_message(event: MessageEvent) -> Tuple[str, bool]:
-    """Archive message. Returns (group_mode, ingest_ok)."""
-    cfg, store = _get_storage()
+def chat_type_of(source) -> str:
+    """'group' or 'dm'. Trusts the envelope, falls back to the JID suffix."""
+    declared = str(getattr(source, "chat_type", "") or "").strip().lower()
+    if declared == "group":
+        return "group"
+    if declared in {"dm", "private", "direct", "individual"}:
+        return "dm"
+    return "group" if str(getattr(source, "chat_id", "")).endswith("@g.us") else "dm"
+
+
+def _phone_of(jid: str) -> str:
+    local = str(jid or "").split("@", 1)[0].split(":", 1)[0]
+    return local if local.isdigit() else ""
+
+
+def ingest_message(event: MessageEvent) -> Tuple[str, str, bool]:
+    """Archive message. Returns (mode, chat_type, ingest_ok)."""
+    cfg, store = get_state()
     source = event.source
-    group_jid = str(source.chat_id or "")
-    if not group_jid:
-        return cfg.default_mode, False
+    chat_jid = str(source.chat_id or "")
+    chat_type = chat_type_of(source)
+    if not chat_jid:
+        return cfg.default_mode(chat_type), chat_type, False
 
     now = datetime.now(timezone.utc).isoformat()
-    name = str(source.chat_name or group_jid)
+    name = str(source.chat_name or chat_jid)
     message_id = str(event.message_id or "")
     if not message_id:
         message_id = f"noid-{now}-{hash(event.text) & 0xFFFFFFFF:x}"
 
-    if store.message_exists(message_id):
-        mode = store.upsert_group(group_jid, name, cfg.default_mode, now)
-        return mode, True
+    default_mode = cfg.default_mode(chat_type)
 
-    mode = store.upsert_group(group_jid, name, cfg.default_mode, now)
+    # Profile facts that arrive free with the envelope — no extra LLM tokens.
+    customer_name = str(source.user_name or "") if chat_type == "dm" else ""
+    phone = _phone_of(chat_jid) if chat_type == "dm" else ""
+
+    if store.message_exists(message_id):
+        mode = store.upsert_chat(
+            chat_jid, name, chat_type, default_mode, now, customer_name, phone
+        )
+        return mode, chat_type, True
+
+    mode = store.upsert_chat(
+        chat_jid, name, chat_type, default_mode, now, customer_name, phone
+    )
 
     msg_type = _msg_type_name(event)
     media_path = None
@@ -71,7 +85,7 @@ def ingest_message(event: MessageEvent) -> Tuple[str, bool]:
     if urls:
         max_bytes = cfg.media_max_mb * 1024 * 1024
         media_path, mime_type, media_size = copy_media_files(
-            urls, types, cfg.media_dir, group_jid, message_id, max_bytes
+            urls, types, cfg.media_dir, chat_jid, message_id, max_bytes
         )
         if media_path:
             has_media = 1
@@ -83,7 +97,7 @@ def ingest_message(event: MessageEvent) -> Tuple[str, bool]:
         store.insert_message(
             {
                 "message_id": message_id,
-                "group_jid": group_jid,
+                "group_jid": chat_jid,
                 "sender_jid": sender_jid,
                 "sender_name": sender_name,
                 "body": str(event.text or ""),
@@ -93,13 +107,16 @@ def ingest_message(event: MessageEvent) -> Tuple[str, bool]:
                 "media_path": media_path,
                 "mime_type": mime_type,
                 "media_size": media_size,
+                "tokens_in": None,
+                "tokens_out": None,
+                "send_status": "",
             }
         )
-        store.touch_group(group_jid, now)
-        return mode, True
+        store.touch_chat(chat_jid, now)
+        return mode, chat_type, True
     except Exception as exc:
         logger.exception("group-control: failed to insert message %s: %s", message_id, exc)
-        return mode, False
+        return mode, chat_type, False
 
 
 def _msg_type_name(event: MessageEvent) -> str:
