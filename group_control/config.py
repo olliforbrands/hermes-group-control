@@ -54,6 +54,27 @@ def _parse_admins(raw) -> Set[str]:
     return set(parts)
 
 
+def _hermes_env(name: str) -> str:
+    """Read a key from ~/.hermes/.env.
+
+    Hermes loads its .env into its own config object rather than os.environ,
+    so the provider key is not visible to plugins any other way.
+    """
+    home = Path(os.getenv("HERMES_HOME", Path.home() / ".hermes"))
+    env_file = home / ".env"
+    try:
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            if key.strip() == name:
+                return value.strip().strip("\"'")
+    except OSError:
+        pass
+    return ""
+
+
 def _mode(raw, fallback: str) -> str:
     value = str(raw or "").strip().lower()
     return value if value in MODES else fallback
@@ -160,8 +181,14 @@ def load_config() -> GroupControlConfig:
             or os.getenv("OPENAI_BASE_URL", "")
         ).strip().rstrip("/"),
         llm_api_key=str(
-            llm.get("api_key") or os.getenv("GROUP_CONTROL_LLM_API_KEY", "")
+            llm.get("api_key")
+            or os.getenv("GROUP_CONTROL_LLM_API_KEY", "")
             or os.getenv("OPENAI_API_KEY", "")
+            # Reuse the key Hermes already holds rather than copying the
+            # secret into a second place.
+            or os.getenv("DEEPSEEK_API_KEY", "")
+            or _hermes_env("DEEPSEEK_API_KEY")
+            or _hermes_env("OPENAI_API_KEY")
         ).strip(),
         llm_model=str(
             llm.get("model") or os.getenv("GROUP_CONTROL_LLM_MODEL", "") or "gpt-4o-mini"
