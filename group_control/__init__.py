@@ -20,7 +20,7 @@ def register(ctx) -> None:
         # Refuse to load rather than run half-wired. A partly-working plugin
         # here means Hermes answers WhatsApp itself, out of shared memory.
         raise RuntimeError(
-            "group-control: refusing to load — " + "; ".join(fatal)
+            "group-control: refusing to load. " + "; ".join(fatal)
         )
 
     ctx.register_hook("pre_gateway_dispatch", on_pre_gateway_dispatch)

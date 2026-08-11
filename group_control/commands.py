@@ -72,8 +72,8 @@ def format_chat_list(chats: list[dict]) -> str:
                 chat.get("customer_name") or chat.get("phone") or chat.get("jid")
             )
         lines.append(
-            f"• {label} — {chat.get('chat_type')} — {chat.get('mode')} "
-            f"— {chat.get('message_count', 0)} msgs"
+            f"• {label} ({chat.get('chat_type')}) "
+            f"{chat.get('mode')}, {chat.get('message_count', 0)} msgs"
         )
     lines.append("")
     lines.append("Change one: /gc on <number or name>")
@@ -138,14 +138,14 @@ def _platform_value(platform: str) -> str:
 def _mode_confirmation(mode: str, *, already: bool = False) -> str:
     prefix = "Already in" if already else "Switched to"
     if mode == "observe":
-        return f"{prefix} observe — recording only, no replies."
+        return f"{prefix} observe: recording only, no replies."
     if mode == "mention":
-        return f"{prefix} mention — replies only when tagged."
-    return f"{prefix} support — replying to every message."
+        return f"{prefix} mention: replies only when tagged."
+    return f"{prefix} support: replying to every message."
 
 
 _CROSS_CHAT_IN_GROUP = (
-    "Not here. Managing other chats only works in your own chat with the bot — "
+    "Not here. Managing other chats only works in your own chat with the bot, "
     "otherwise this list would be posted into the group."
 )
 
@@ -162,7 +162,7 @@ def format_doctor(cfg, chats: list[dict], warnings: list[str], this_mode: str) -
         "group-control is handling WhatsApp.",
         "",
         f"Hook: firing (this reply proves it)",
-        f"Replies: {'on' if cfg.llm_base_url and cfg.llm_api_key else 'OFF — no llm configured'}",
+        f"Replies: {'on' if cfg.llm_base_url and cfg.llm_api_key else 'OFF, no llm configured'}",
         f"Model: {cfg.llm_model}",
         f"Knowledge files: {knowledge}",
         f"Admins: {len(cfg.admins)}",

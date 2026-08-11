@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional
@@ -22,21 +23,44 @@ logger = logging.getLogger(__name__)
 
 _TIMEOUT_S = 30
 
+# Horizontal space only: a dash at the start of a line must not swallow the
+# newline before it.
+_DASH_RUN = re.compile(r"[^\S\n]*[\u2012-\u2015]+[^\S\n]*")
+
+
+def plain_punctuation(text: str) -> str:
+    """Strip em and en dashes out of anything we send.
+
+    Models reach for em dashes constantly, and our own knowledge files used to
+    model the habit. The prompt now asks for plain punctuation, but a prompt is
+    advisory: this is the part that guarantees it.
+    """
+    if not text:
+        return ""
+    out = _DASH_RUN.sub(", ", text)
+    # Every rule below is newline-safe: line breaks are the customer's, not ours.
+    out = re.sub(r"(?m)^[^\S\n]*,[^\S\n]*", "", out)          # no line on a comma
+    out = re.sub(r"([,.;:!?])[^\S\n]*,[^\S\n]*", r"\1 ", out)  # no doubled punctuation
+    out = re.sub(r"[^\S\n]+([,.;:!?])", r"\1", out)            # no space before it
+    return out.strip()
+
 # The knowledge pack goes first and is byte-identical between calls, so
 # providers with automatic prefix caching can reuse it instead of re-reading it
 # every message. Keep per-chat detail below it, never above.
 _SYSTEM = """You are the assistant for this business, replying on WhatsApp.
 
 Answer only from the business information below and the conversation so far.
-If the answer is not there, say you will check and get back to them — never
+If the answer is not there, say you will check and get back to them. Never
 invent prices, stock, delivery times or policies.
 
 Keep replies short and plain, the way a person types on WhatsApp. No markdown
 headings, no bullet lists unless the customer asked for a list.
 
+Never use an em dash or an en dash. Use a comma, a full stop, or brackets.
+
 A line like [voice message, not transcribed] means they sent audio you cannot
-hear — apologise briefly and ask them to type it. [photo] means they sent an
-image you cannot see — ask what it shows if it matters.
+hear. Apologise briefly and ask them to type it. [photo] means they sent an
+image you cannot see, so ask what it shows if it matters.
 
 Business information:
 {knowledge}"""
@@ -234,13 +258,13 @@ Return ONLY a JSON object, no prose around it:
 
 {"facts": {...}, "summary": "..."}
 
-facts — what is known about this customer. Use only these keys, omit any you
+facts: what is known about this customer. Use only these keys, omit any you
 do not know: name, city, address, email, language, products, sizes, quantity,
 quoted, stage, objections, open_items. `stage` is one of new, asking, quoted,
 ordered, lost. `open_items` lists promises made to them and questions still
 unanswered. Keep values short and exact; never guess.
 
-summary — the conversation so far in plain sentences, under 150 words. Keep
+summary: the conversation so far in plain sentences, under 150 words. Keep
 what would matter on a later message, drop small talk.
 
 NEVER record card numbers, CVV, PIN, OTP or passwords in either field, even if
@@ -420,4 +444,8 @@ def generate_reply(store: ChatStore, cfg: GroupControlConfig) -> Optional[Reply]
     )
     if not text:
         return None
-    return Reply(text=text, tokens_in=_LAST_USAGE["in"], tokens_out=_LAST_USAGE["out"])
+    return Reply(
+        text=plain_punctuation(text),
+        tokens_in=_LAST_USAGE["in"],
+        tokens_out=_LAST_USAGE["out"],
+    )

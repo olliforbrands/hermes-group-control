@@ -17,7 +17,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from group_control import brain, ratelimit  # noqa: E402
 from group_control import reply as reply_mod  # noqa: E402
 from group_control.ratelimit import RateLimiter  # noqa: E402
-from group_control.brain import build_messages, estimate_tokens, update_memory  # noqa: E402
+from group_control.brain import (  # noqa: E402
+    build_messages,
+    estimate_tokens,
+    plain_punctuation,
+    update_memory,
+)
 from group_control.commands import (  # noqa: E402
     format_chat_list,
     format_doctor,
@@ -746,3 +751,38 @@ class TestLidResolution:
 
     def test_group_jid_is_not_a_phone(self):
         assert self._phone_of()("120363000000000001@g.us") == ""
+
+
+class TestPlainPunctuation:
+    """No em or en dashes reach the customer. The prompt asks; this enforces."""
+
+    def test_em_dash_becomes_a_comma(self):
+        assert plain_punctuation(
+            "We're OLLI — an AI fashion platform."
+        ) == "We're OLLI, an AI fashion platform."
+
+    def test_en_dash_too(self):
+        assert "–" not in plain_punctuation("Trial – 499 rupees")
+
+    def test_no_double_punctuation(self):
+        assert plain_punctuation("Sure. — I'll check.") == "Sure. I'll check."
+
+    def test_no_line_starting_on_a_comma(self):
+        assert plain_punctuation("Plans:\n— Trial\n— Basic") == "Plans:\nTrial\nBasic"
+
+    def test_hyphens_and_minus_signs_are_left_alone(self):
+        assert plain_punctuation("ghost-mannequin, 9:16, e-commerce") == (
+            "ghost-mannequin, 9:16, e-commerce"
+        )
+
+    def test_ordinary_text_is_untouched(self):
+        assert plain_punctuation("Yes, we deliver to Chennai.") == (
+            "Yes, we deliver to Chennai."
+        )
+
+    def test_system_prompt_contains_no_dashes(self):
+        from group_control import brain as b
+
+        for prompt in (b._SYSTEM, b._MEMORY_PROMPT):
+            for dash in "‒–—―":
+                assert dash not in prompt, "the prompt models the habit it forbids"

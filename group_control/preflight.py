@@ -93,22 +93,22 @@ def check_config(cfg) -> List[str]:
 
     if not cfg.admins:
         warnings.append(
-            "group_control.admins is empty — nobody can run /gc, every chat "
+            "group_control.admins is empty, so nobody can run /gc and every chat "
             "stays on its default mode"
         )
     if not cfg.llm_base_url or not cfg.llm_api_key:
         warnings.append(
-            "group_control.llm is not configured — messages are archived but "
+            "group_control.llm is not configured, so messages are archived but "
             "the bot will never reply"
         )
     if not cfg.knowledge_dir.is_dir():
         warnings.append(
-            f"knowledge folder {cfg.knowledge_dir} does not exist — replies "
+            f"knowledge folder {cfg.knowledge_dir} does not exist, so replies "
             f"will have no business information to answer from"
         )
     elif not any(cfg.knowledge_dir.glob("*.md")):
         warnings.append(
-            f"knowledge folder {cfg.knowledge_dir} has no .md files — replies "
+            f"knowledge folder {cfg.knowledge_dir} has no .md files, so replies "
             f"will have no business information to answer from"
         )
     return warnings
