@@ -786,3 +786,65 @@ class TestPlainPunctuation:
         for prompt in (b._SYSTEM, b._MEMORY_PROMPT):
             for dash in "‒–—―":
                 assert dash not in prompt, "the prompt models the habit it forbids"
+
+
+class TestTypingIndicator:
+    """The customer should see 'typing…' while we think."""
+
+    def _run(self, adapter):
+        import asyncio
+
+        event = type(
+            "E", (), {"source": type("S", (), {"platform": "whatsapp", "chat_id": DM_C})()}
+        )()
+        gateway = type("GW", (), {"adapters": {"whatsapp": adapter}})()
+
+        async def scenario():
+            reply_mod.schedule_ai_reply(
+                gateway,
+                event,
+                build=lambda: brain.Reply(text="done", tokens_in=1, tokens_out=1),
+                delay_s=0.01,
+            )
+            await asyncio.sleep(0.25)
+
+        asyncio.run(scenario())
+
+    def test_typing_is_sent_before_the_reply(self):
+        events = []
+
+        class Adapter:
+            async def send_typing(self, chat_id):
+                events.append(("typing", chat_id))
+
+            async def send(self, chat_id, text):
+                events.append(("send", text))
+
+        self._run(Adapter())
+        kinds = [e[0] for e in events]
+        assert kinds[0] == "typing", "typing must come first"
+        assert "send" in kinds
+        assert kinds.index("typing") < kinds.index("send")
+
+    def test_adapter_without_typing_still_replies(self):
+        sent = []
+
+        class Adapter:  # e.g. a platform with no presence support
+            async def send(self, chat_id, text):
+                sent.append(text)
+
+        self._run(Adapter())
+        assert sent == ["done"]
+
+    def test_failing_typing_never_costs_the_reply(self):
+        sent = []
+
+        class Adapter:
+            async def send_typing(self, chat_id):
+                raise RuntimeError("bridge busy")
+
+            async def send(self, chat_id, text):
+                sent.append(text)
+
+        self._run(Adapter())
+        assert sent == ["done"], "a failed typing indicator must not block the answer"
