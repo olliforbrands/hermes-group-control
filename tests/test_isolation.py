@@ -711,3 +711,36 @@ def test_only_storage_imports_sqlite3():
         if path.name != "storage.py" and "sqlite3" in path.read_text(encoding="utf-8")
     ]
     assert offenders == [], f"sqlite3 used outside storage.py: {offenders}"
+
+
+class TestLidResolution:
+    """WhatsApp increasingly sends @lid ids whose digits are not a phone number."""
+
+    def _phone_of(self):
+        # ingest imports gateway modules, so pull the function without them.
+        import importlib.util
+
+        src = (
+            Path(__file__).resolve().parents[1] / "group_control" / "ingest.py"
+        ).read_text(encoding="utf-8")
+        start = src.index("def _phone_of(")
+        end = src.index("def ingest_message(")
+        ns = {"expand_whatsapp_identifiers": self._fake_expand}
+        exec(compile(src[start:end], "ingest_phone", "exec"), ns)
+        return ns["_phone_of"]
+
+    @staticmethod
+    def _fake_expand(jid):
+        return {"187385665040456", "918870764795"} if "187385665040456" in jid else set()
+
+    def test_plain_phone_jid_passes_through(self):
+        assert self._phone_of()("919999900000@s.whatsapp.net") == "919999900000"
+
+    def test_lid_resolves_to_the_real_number(self):
+        assert self._phone_of()("187385665040456@lid") == "918870764795"
+
+    def test_unresolvable_lid_yields_nothing_rather_than_the_lid(self):
+        assert self._phone_of()("999999999999999@lid") == ""
+
+    def test_group_jid_is_not_a_phone(self):
+        assert self._phone_of()("120363000000000001@g.us") == ""

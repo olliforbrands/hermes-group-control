@@ -11,6 +11,7 @@ from gateway.platforms.base import MessageEvent, MessageType
 
 from .media import copy_media_files
 from .state import get_state
+from .whatsapp_ids import expand_whatsapp_identifiers
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,24 @@ def chat_type_of(source) -> str:
 
 
 def _phone_of(jid: str) -> str:
-    local = str(jid or "").split("@", 1)[0].split(":", 1)[0]
+    """The real phone number behind a chat id.
+
+    WhatsApp increasingly delivers `…@lid` identifiers, whose digits are an
+    internal id, not a number you can dial or match against the admin list.
+    Resolve those through the bridge's mapping files.
+    """
+    jid = str(jid or "")
+    if jid.endswith("@g.us"):
+        return ""  # a group id is all digits, but it is not a number to dial
+
+    local = jid.split("@", 1)[0].split(":", 1)[0]
+
+    if jid.endswith("@lid"):
+        for candidate in expand_whatsapp_identifiers(jid):
+            if candidate != local and candidate.isdigit():
+                return candidate
+        return ""
+
     return local if local.isdigit() else ""
 
 
