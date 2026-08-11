@@ -262,16 +262,24 @@ _LAST_USAGE: Dict[str, int] = {"in": 0, "out": 0}
 
 
 def _chat_completion(
-    cfg: GroupControlConfig, messages: List[Dict[str, str]], temperature: float
+    cfg: GroupControlConfig,
+    messages: List[Dict[str, str]],
+    temperature: float,
+    max_tokens: Optional[int] = None,
 ) -> Optional[str]:
     """One blocking OpenAI-compatible call. Returns None on any failure."""
     if not cfg.llm_base_url or not cfg.llm_api_key:
         logger.warning("group-control: llm base_url/api_key not configured")
         return None
 
-    payload = json.dumps(
-        {"model": cfg.llm_model, "messages": messages, "temperature": temperature}
-    ).encode("utf-8")
+    body_out: Dict[str, Any] = {
+        "model": cfg.llm_model,
+        "messages": messages,
+        "temperature": temperature,
+    }
+    if max_tokens:
+        body_out["max_tokens"] = int(max_tokens)
+    payload = json.dumps(body_out).encode("utf-8")
 
     request = urllib.request.Request(
         f"{cfg.llm_base_url}/chat/completions",
@@ -389,7 +397,9 @@ def generate_reply(store: ChatStore, cfg: GroupControlConfig) -> Optional[Reply]
     messages = build_messages(store, cfg)
     if len(messages) < 2:
         return None
-    text = _chat_completion(cfg, messages, temperature=0.3)
+    text = _chat_completion(
+        cfg, messages, temperature=0.3, max_tokens=cfg.max_reply_tokens
+    )
     if not text:
         return None
     return Reply(text=text, tokens_in=_LAST_USAGE["in"], tokens_out=_LAST_USAGE["out"])

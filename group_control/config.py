@@ -28,6 +28,7 @@ class GroupControlConfig:
     reply_max_wait_s: float
     max_replies_per_chat: int
     max_replies_overall: int
+    max_reply_tokens: int
     llm_base_url: str
     llm_api_key: str
     llm_model: str
@@ -131,9 +132,11 @@ def load_config() -> GroupControlConfig:
     )
 
     # Wait for a quiet gap before answering, so a burst of short messages gets
-    # one reply instead of three. Also reads as less robotic.
+    # one reply instead of three. Kept short: this is paid on EVERY reply, and
+    # a follow-up arriving mid-generation cancels the pending answer anyway,
+    # which extends the real coalescing window by the model's own latency.
     reply_delay_s = float(
-        section.get("reply_delay_s") or os.getenv("GROUP_CONTROL_REPLY_DELAY", "4") or 4
+        section.get("reply_delay_s") or os.getenv("GROUP_CONTROL_REPLY_DELAY", "1") or 1
     )
     # Never hold a reply longer than this, however fast they keep typing.
     reply_max_wait_s = float(
@@ -150,6 +153,13 @@ def load_config() -> GroupControlConfig:
         section.get("max_replies_overall")
         or os.getenv("GROUP_CONTROL_MAX_REPLIES_OVERALL", "20")
         or 20
+    )
+    # A WhatsApp reply should be a couple of sentences. Capping generation is
+    # the other half of the latency fix — long answers are slow answers.
+    max_reply_tokens = int(
+        section.get("max_reply_tokens")
+        or os.getenv("GROUP_CONTROL_MAX_REPLY_TOKENS", "200")
+        or 200
     )
 
     # Groups stay silent unless switched on; DMs answer out of the box.
@@ -176,6 +186,7 @@ def load_config() -> GroupControlConfig:
         reply_max_wait_s=max(reply_delay_s, reply_max_wait_s),
         max_replies_per_chat=max(1, max_replies_per_chat),
         max_replies_overall=max(1, max_replies_overall),
+        max_reply_tokens=max(32, max_reply_tokens),
         llm_base_url=str(
             llm.get("base_url") or os.getenv("GROUP_CONTROL_LLM_BASE_URL", "")
             or os.getenv("OPENAI_BASE_URL", "")
