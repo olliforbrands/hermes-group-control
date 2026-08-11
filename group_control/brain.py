@@ -266,6 +266,7 @@ def _chat_completion(
     messages: List[Dict[str, str]],
     temperature: float,
     max_tokens: Optional[int] = None,
+    reasoning_effort: str = "",
 ) -> Optional[str]:
     """One blocking OpenAI-compatible call. Returns None on any failure."""
     if not cfg.llm_base_url or not cfg.llm_api_key:
@@ -279,6 +280,8 @@ def _chat_completion(
     }
     if max_tokens:
         body_out["max_tokens"] = int(max_tokens)
+    if reasoning_effort:
+        body_out["reasoning_effort"] = reasoning_effort
     payload = json.dumps(body_out).encode("utf-8")
 
     request = urllib.request.Request(
@@ -294,6 +297,17 @@ def _chat_completion(
     try:
         with urllib.request.urlopen(request, timeout=_TIMEOUT_S) as response:
             body: Dict[str, Any] = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        # Not every provider knows reasoning_effort. Drop it and try once more
+        # rather than leaving the customer with silence.
+        if exc.code == 400 and reasoning_effort:
+            logger.warning(
+                "group-control: provider rejected reasoning_effort=%r, retrying without it",
+                reasoning_effort,
+            )
+            return _chat_completion(cfg, messages, temperature, max_tokens, "")
+        logger.warning("group-control: llm call failed: HTTP %s", exc.code)
+        return None
     except (urllib.error.URLError, TimeoutError, ValueError) as exc:
         logger.warning("group-control: llm call failed: %s", exc)
         return None
@@ -398,7 +412,11 @@ def generate_reply(store: ChatStore, cfg: GroupControlConfig) -> Optional[Reply]
     if len(messages) < 2:
         return None
     text = _chat_completion(
-        cfg, messages, temperature=0.3, max_tokens=cfg.max_reply_tokens
+        cfg,
+        messages,
+        temperature=0.3,
+        max_tokens=cfg.max_reply_tokens,
+        reasoning_effort=cfg.reasoning_effort,
     )
     if not text:
         return None

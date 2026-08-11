@@ -54,6 +54,7 @@ def _config(tmp_path: Path) -> GroupControlConfig:
         max_replies_per_chat=6,
         max_replies_overall=20,
         max_reply_tokens=200,
+        reasoning_effort="none",
         llm_base_url="",
         llm_api_key="",
         llm_model="test",
