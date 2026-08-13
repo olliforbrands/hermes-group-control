@@ -787,6 +787,15 @@ class TestPlainPunctuation:
             for dash in "‒–—―":
                 assert dash not in prompt, "the prompt models the habit it forbids"
 
+    def test_system_prompt_asks_for_warmth_and_simple_words(self):
+        from group_control import brain as b
+
+        lowered = b._SYSTEM.lower()
+        assert "warm" in lowered, "warmth must not be limited to the first message"
+        assert "simple" in lowered or "everyday" in lowered
+        assert "jargon" in lowered
+        assert "same language" in lowered, "should mirror the customer's own language"
+
 
 class TestTypingIndicator:
     """The customer should see 'typing…' while we think."""
