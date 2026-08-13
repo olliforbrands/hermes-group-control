@@ -795,6 +795,14 @@ class TestPlainPunctuation:
         assert "simple" in lowered or "everyday" in lowered
         assert "jargon" in lowered
         assert "same language" in lowered, "should mirror the customer's own language"
+        assert "professional" in lowered
+        assert "no emoji" in lowered or "not use emoji" in lowered
+
+    def test_first_contact_asks_the_bot_to_name_itself(self):
+        from group_control import brain as b
+
+        lowered = b._FIRST_CONTACT.lower()
+        assert "your own name" in lowered or "give your name" in lowered
 
 
 class TestTypingIndicator:
