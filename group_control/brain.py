@@ -65,6 +65,11 @@ image you cannot see, so ask what it shows if it matters.
 Business information:
 {knowledge}"""
 
+_FIRST_CONTACT = """This is the first message from this person. Open with a
+short, warm hello and one line on what this business does, then answer what
+they asked. Do not ask more than one question. If they already gave their
+name or said what they need, use it and do not ask again."""
+
 
 def _profile_line(store: ChatStore) -> str:
     """One compact line about who is on the other end.
@@ -184,6 +189,9 @@ def build_messages(store: ChatStore, cfg: GroupControlConfig) -> List[Dict[str, 
 
     profile = store.profile()
     is_group = profile.get("chat_type") == "group"
+
+    if store.message_count() <= 1:
+        messages.append({"role": "system", "content": _FIRST_CONTACT})
 
     line = _profile_line(store)
     if line:
@@ -375,7 +383,14 @@ def update_memory(store: ChatStore, cfg: GroupControlConfig) -> bool:
     the reply has been sent — the customer never waits for it.
     """
     pending = store.messages_since_summary()
-    if len(pending) < cfg.summary_batch:
+    # Peek once, right after the first exchange, so a name or city mentioned
+    # up front lands on the board immediately rather than waiting for a full
+    # batch. This does not force the rolling summary to advance early, see
+    # `to_fold` below, it only gives facts a head start.
+    first_exchange = store.message_count() <= 2
+    if len(pending) < cfg.summary_batch and not first_exchange:
+        return False
+    if not pending:
         return False
 
     to_fold = pending[: max(0, len(pending) - cfg.history_limit)]

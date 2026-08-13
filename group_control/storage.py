@@ -366,6 +366,10 @@ class ChatStore:
         _, through_id = self.summary()
         return self._storage.count_messages_after(self._chat_id, through_id)
 
+    def message_count(self) -> int:
+        """Total messages ever in this chat. Used to detect a first-ever contact."""
+        return self._storage.count_messages_after(self._chat_id, 0)
+
     def save_summary(self, summary: str, through_id: int) -> bool:
         """Summary only, leaving facts untouched."""
         return self._storage.set_memory(

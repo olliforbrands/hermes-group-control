@@ -848,3 +848,133 @@ class TestTypingIndicator:
 
         self._run(Adapter())
         assert sent == ["done"], "a failed typing indicator must not block the answer"
+
+
+class TestFirstContact:
+    """The very first message in a chat gets a warm-opener instruction."""
+
+    def test_first_message_gets_the_opener_instruction(self, store, tmp_path):
+        _write(store, DM_C, "hi", 1)
+        messages = build_messages(ChatStore(store, DM_C), _config(tmp_path))
+        assert any("first message from this person" in m["content"] for m in messages)
+
+    def test_second_message_does_not_repeat_it(self, store, tmp_path):
+        _write(store, DM_C, "hi", 1)
+        _write(store, DM_C, "still there?", 2)
+        messages = build_messages(ChatStore(store, DM_C), _config(tmp_path))
+        assert not any(
+            "first message from this person" in m["content"] for m in messages
+        )
+
+    def test_the_instruction_never_crosses_to_another_chat(self, store, tmp_path):
+        _write(store, DM_C, "hi", 1)  # DM_C's first message
+        _write(store, DM_D, "hi", 1)  # DM_D's first message too, separately
+        _write(store, DM_D, "still here", 2)  # now DM_D is past its first message
+
+        c_messages = build_messages(ChatStore(store, DM_C), _config(tmp_path))
+        d_messages = build_messages(ChatStore(store, DM_D), _config(tmp_path))
+
+        assert any("first message from this person" in m["content"] for m in c_messages)
+        assert not any(
+            "first message from this person" in m["content"] for m in d_messages
+        )
+
+
+class TestFastFactCapture:
+    """A name or city given up front should not wait for a full batch."""
+
+    def test_first_exchange_triggers_a_peek_even_below_batch_size(
+        self, store, tmp_path, monkeypatch
+    ):
+        _write(store, DM_C, "Hi, I'm Priya from Chennai", 1)
+        store.insert_message(
+            {
+                "message_id": "bot-1",
+                "group_jid": DM_C,
+                "sender_jid": "__bot__",
+                "sender_name": "",
+                "body": "Hey Priya! Good to hear from Chennai.",
+                "ts": "2026-08-10T00:00:01+00:00",
+                "msg_type": "text",
+                "has_media": 0,
+                "media_path": None,
+                "mime_type": None,
+                "media_size": None,
+            }
+        )
+        chat = ChatStore(store, DM_C)
+        cfg = dataclasses.replace(_config(tmp_path), history_limit=20, summary_batch=20)
+
+        monkeypatch.setattr(
+            brain,
+            "_chat_completion",
+            lambda *a, **k: '{"facts": {"name": "Priya", "city": "Chennai"}, "summary": ""}',
+        )
+        assert update_memory(chat, cfg) is True
+        assert chat.facts() == {"name": "Priya", "city": "Chennai"}
+
+    def test_the_peek_does_not_force_the_summary_to_advance(
+        self, store, tmp_path, monkeypatch
+    ):
+        _write(store, DM_C, "Hi, I'm Priya", 1)
+        store.insert_message(
+            {
+                "message_id": "bot-1",
+                "group_jid": DM_C,
+                "sender_jid": "__bot__",
+                "sender_name": "",
+                "body": "Hey Priya!",
+                "ts": "2026-08-10T00:00:01+00:00",
+                "msg_type": "text",
+                "has_media": 0,
+                "media_path": None,
+                "mime_type": None,
+                "media_size": None,
+            }
+        )
+        chat = ChatStore(store, DM_C)
+        cfg = dataclasses.replace(_config(tmp_path), history_limit=20, summary_batch=20)
+
+        monkeypatch.setattr(
+            brain, "_chat_completion", lambda *a, **k: '{"facts": {"name": "Priya"}}'
+        )
+        update_memory(chat, cfg)
+        _, through_id = chat.summary()
+        assert through_id == 0, "the rolling window should not be forced open early"
+
+    def test_ordinary_chats_still_wait_for_the_full_batch(self, store, tmp_path):
+        for i in range(1, 4):
+            _write(store, DM_C, f"message {i}", i)
+        chat = ChatStore(store, DM_C)
+        cfg = dataclasses.replace(_config(tmp_path), history_limit=20, summary_batch=20)
+        assert update_memory(chat, cfg) is False
+
+    def test_fast_capture_is_per_chat_and_cannot_leak(self, store, tmp_path, monkeypatch):
+        _write(store, DM_C, f"my card number is {SECRET}", 1)
+        store.insert_message(
+            {
+                "message_id": "bot-c",
+                "group_jid": DM_C,
+                "sender_jid": "__bot__",
+                "sender_name": "",
+                "body": "got it",
+                "ts": "2026-08-10T00:00:01+00:00",
+                "msg_type": "text",
+                "has_media": 0,
+                "media_path": None,
+                "mime_type": None,
+                "media_size": None,
+            }
+        )
+        _write(store, DM_D, "hi", 1)
+
+        c_chat, d_chat = ChatStore(store, DM_C), ChatStore(store, DM_D)
+        cfg = dataclasses.replace(_config(tmp_path), history_limit=20, summary_batch=20)
+
+        monkeypatch.setattr(
+            brain, "_chat_completion", lambda *a, **k: '{"facts": {"name": "test"}}'
+        )
+        update_memory(c_chat, cfg)
+
+        d_prompt = " ".join(m["content"] for m in build_messages(d_chat, cfg))
+        assert SECRET not in d_prompt
