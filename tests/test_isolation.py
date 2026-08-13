@@ -798,6 +798,14 @@ class TestPlainPunctuation:
         assert "professional" in lowered
         assert "no emoji" in lowered or "not use emoji" in lowered
 
+    def test_system_prompt_forbids_claiming_to_be_human(self):
+        """Sound human, but a direct question must get an honest answer."""
+        from group_control import brain as b
+
+        lowered = b._SYSTEM.lower()
+        assert "never claim to be human" in lowered
+        assert "ai assistant" in lowered
+
     def test_first_contact_asks_the_bot_to_name_itself(self):
         from group_control import brain as b
 
